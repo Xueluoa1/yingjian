@@ -4,13 +4,13 @@
 
 映间是一款面向家庭局域网的聚合影音应用。电脑或 NAS 运行一份服务，手机、电脑和安卓电视连接同一家庭网络，共享片源、收藏和观看进度。
 
-**作者：雪落a** · 仓库名称：`yingjian` · 服务端 / Windows 播放入口：`0.1.4` · Android 客户端：`0.1.2`
+**作者：雪落a** · B站：**雪落a77** · 个人站：[xueluo.online](https://xueluo.online) · 服务端 / Windows 播放入口：`0.1.4` · Android 客户端：`0.1.2`
 
 基于 LibreTV 的聚合观影思路打造；当前服务端、界面和客户端为独立实现，未包含 LibreTV 源码，非 LibreTV 官方版本。来源与依赖说明见 [THIRD-PARTY.md](THIRD-PARTY.md)。
 
 ## 下载与安装
 
-前往 [最新版下载](https://github.com/Xueluoa1/yingjian/releases/latest)。当前部署更新为 **v0.1.4-nas2**，Windows 完整服务端内置 AMD64 和 ARM64 两种 NAS 镜像，可在“NAS 部署”中选择架构后离线导出。
+前往 [最新版下载](https://github.com/Xueluoa1/yingjian/releases/latest)。当前发布标签为 **v0.1.4-nas2**（离线镜像包沿用 `0.1.4-nas1` 构建文件名），Windows 完整服务端内置 AMD64 和 ARM64 两种 NAS 镜像，可在“NAS 部署”中选择架构后离线导出。
 
 | 设备 / 用途 | 下载文件 |
 | --- | --- |
@@ -18,7 +18,7 @@
 | ARM64 / aarch64 NAS | `Yingjian-Server-0.1.4-nas1-linux-arm64-Offline.zip` |
 | Intel / AMD x86-64 NAS | `Yingjian-Server-0.1.4-nas1-linux-amd64-Offline.zip` |
 | Windows 播放端 | `Yingjian-Player-0.1.4-Windows.zip` |
-| 安卓手机 / 电视 | 对应的 `Yingjian-Phone` / `Yingjian-TV` APK |
+| 安卓手机 / 电视 | `Yingjian-Phone-0.1.2-debug.apk` / `Yingjian-TV-0.1.2-debug.apk` |
 
 Windows 解压后运行 `Yingjian-Server.exe`。NAS 离线包先导入 `image.tar`，再使用随包 Compose 和配置启动，无需联网构建。ARM64 不包含 ARMv7 支持。升级保留原配置及数据卷，详见 [使用说明](docs/usage.md) 和 [NAS 架构选择](docs/nas-architectures.md)。
 
@@ -109,13 +109,12 @@ GitHub Actions 配置了 Windows / Ubuntu、Node.js 22 / 24 的检查矩阵。�
 - [详细使用与维护](docs/usage.md)
 - [NAS 架构选择与 ARM64 镜像制作](docs/nas-architectures.md)
 - [开发与构建说明](docs/development.md)
-- [GitHub 上传说明](docs/github-upload.md)
 - [Android 构建与兼容性记录](android/README.md)
 - [NAS 源码部署](deployment/nas/README.md) / [离线部署模板](deployment/nas-offline/README.md)
 - [API 约定](API-CONTRACT.md)
 
 ## 作者与许可
 
-作者：**雪落a**，见 [AUTHORS.md](AUTHORS.md)。
+作者：**雪落a**（B站 ID：**雪落a77** · 个人站：[xueluo.online](https://xueluo.online)），见 [AUTHORS.md](AUTHORS.md)。
 
-项目许可证暂未选定，本仓库尚未添加项目级开源许可证。第三方组件仍遵循各自许可证，见 [THIRD-PARTY.md](THIRD-PARTY.md) 和 [Android 第三方声明](android/THIRD-PARTY.md)。
+本项目代码采用 [MIT 许可证](LICENSE) 开源。**作者倡议：项目免费分享，不希望被拿去售卖、改名换皮收费或付费解锁；** 这是作者倡议，不限制 MIT 已授予的商用与再分发权利。第三方组件仍遵循各自许可证，见 [THIRD-PARTY.md](THIRD-PARTY.md) 和 [Android 第三方声明](android/THIRD-PARTY.md)。
