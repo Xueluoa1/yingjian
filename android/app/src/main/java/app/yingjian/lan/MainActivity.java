@@ -241,6 +241,7 @@ public final class MainActivity extends Activity {
                 if (BuildConfig.TV_MODE) view.requestFocus();
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (isFinishing() || isDestroyed()) return;
                 if (request.isForMainFrame()) new AlertDialog.Builder(MainActivity.this).setTitle("服务端暂时无法访问").setMessage("检查电脑或 NAS 是否已休眠、关闭，或家庭网络是否发生变化。")
                     .setPositiveButton("重试", (d, w) -> view.reload()).setNegativeButton("连接设置", (d, w) -> showSetup("请检查或更新服务端地址。")).show();
             }
@@ -258,6 +259,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean handleNavigation(String next, boolean gesture) {
+        if (isFinishing() || isDestroyed()) return true;
         if (ServerAddress.sameOrigin(origin, next)) return false;
         Uri uri = Uri.parse(next);
         if (gesture && ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) new AlertDialog.Builder(this).setTitle("在浏览器中打开外部链接？")
@@ -266,6 +268,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showConnectionMenu() {
+        if (isFinishing() || isDestroyed()) return;
         new AlertDialog.Builder(this).setTitle("当前服务端").setMessage(origin)
             .setPositiveButton("继续观看", null).setNeutralButton("更换服务端", (d, w) -> showSetup("输入新地址或扫描配对二维码。"))
             .setNegativeButton("退出应用", (d, w) -> finish()).show();

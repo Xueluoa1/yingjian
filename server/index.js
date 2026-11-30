@@ -11,7 +11,7 @@ import { createServer } from 'node:http';
 import { openStore } from './store.js';
 import { lockDataDirectory, closeHttpServer } from './runtime.js';
 import { safeRequest, readLimited, httpURL, isLocalIP, isLoopback, normalizeIP, networkError } from './network.js';
-import { createMedia, cleanText, rewritePlaylist, categoryName } from './media.js';
+import { createMedia, cleanText, rewritePlaylist, categoryName, safeMediaURL } from './media.js';
 import { createCatalog } from './catalog.js';
 import { groupKeyFor, sameWork, mergeCatalogItems, searchTitle } from './identity.js';
 
@@ -171,21 +171,43 @@ export async function createApp(options = {}) {
     const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
     return `${encoded}.${createHmac('sha256', state.secret).update(encoded).digest('base64url')}`;
   }
-  function verify(token) {
+  function authenticatedPayload(token) {
     if (typeof token !== 'string' || token.length > 14000) throw fail(403, '资源签名无效');
     const [encoded, signature, extra] = token.split('.');
-    if (extra || !signature || !equal(createHmac('sha256', state.secret).update(encoded).digest('base64url'), signature)) throw fail(403, '资源签名无效');
+    if (extra !== undefined || !signature || !equal(createHmac('sha256', state.secret).update(encoded).digest('base64url'), signature)) throw fail(403, '资源签名无效');
     let value;
     try { value = JSON.parse(Buffer.from(encoded, 'base64url').toString()); } catch { throw fail(403, '资源签名无效'); }
-    if (value.e < Date.now()) throw fail(403, '播放地址已过期，请重新打开影片');
+    if (!Number.isFinite(value?.e)) throw fail(403, '资源签名无效');
     return value;
   }
-  function safePoster(value) {
+  function verify(token) {
+    const value = authenticatedPayload(token);
+    if (value.e <= Date.now()) throw fail(403, '播放地址已过期，请重新打开影片');
+    return value;
+  }
+  function posterOrigin(value, readToken = verify) {
     if (typeof value !== 'string' || value.length > 14000 || !value.startsWith('/api/image?t=')) return '';
-    try { return verify(value.slice('/api/image?t='.length)).k === 'image' ? value : ''; }
+    try {
+      const payload = readToken(value.slice('/api/image?t='.length));
+      return payload.k === 'image' ? safeMediaURL(payload.u) : '';
+    }
     catch { return ''; }
   }
   const imageURL = url => `/api/image?t=${sign({ k: 'image', u: url, e: Date.now() + 7 * 86400000 })}`;
+  function publicSavedItem({ posterUrl, ...item }) {
+    const url = safeMediaURL(posterUrl);
+    return { ...item, poster: url ? imageURL(url) : '' };
+  }
+  // Only existing records may recover an expired token authenticated by this household.
+  let migrated = false;
+  for (const item of [...state.history, ...state.favorites]) {
+    if (Object.hasOwn(item, 'poster')) {
+      item.posterUrl = posterOrigin(item.poster, authenticatedPayload);
+      delete item.poster;
+      migrated = true;
+    }
+  }
+  if (migrated) await store.save();
   const media = createMedia({ allowPrivate, imageURL });
   const catalog = createCatalog(media, options.catalog);
   function unchangedSource(source, requested) {
@@ -304,13 +326,14 @@ export async function createApp(options = {}) {
       const metadata = source && detailCache.get(`${source.id}:${id}`)?.data.item;
       const duration = number(playing.duration, 604800);
       const position = number(playing.position, 604800);
+      const poster = metadata?.poster || playing.poster;
       device.playing = { title: short(metadata?.title || playing.title), episode: short(playing.episode), sourceId: source?.id || '', sourceName: source?.name || '',
-        id, poster: safePoster(metadata?.poster || playing.poster), position: duration ? Math.min(position, duration) : position, duration, paused: playing.paused === true };
+        id, poster: posterOrigin(poster) ? poster : '', position: duration ? Math.min(position, duration) : position, duration, paused: playing.paused === true };
     } else device.playing = null;
     await store.save(); res.json({ ok: true });
   });
   app.get('/api/overview', auth, admin, (req, res) => res.json({ sources: state.sources, devices: state.devices.map(publicDevice), activity: state.activity,
-    history: state.history, uptime: Math.floor((Date.now() - boot) / 1000), addresses: addresses(req), enabledSourceCount: state.sources.filter(source => source.enabled).length, ...sourceSummary() }));
+    history: state.history.map(publicSavedItem), uptime: Math.floor((Date.now() - boot) / 1000), addresses: addresses(req), enabledSourceCount: state.sources.filter(source => source.enabled).length, ...sourceSummary() }));
   app.get('/api/home-summary', auth, (req, res) => res.json({ ...sourceSummary(), settings: playbackSettings(req.auth.device) }));
   app.get('/api/playback-settings', auth, (req, res) => res.json({ settings: playbackSettings(req.auth.device) }));
   app.patch('/api/playback-settings', auth, async (req, res) => {
@@ -479,11 +502,11 @@ export async function createApp(options = {}) {
     const source = sourceById(body?.sourceId);
     const id = String(body?.id ?? '').slice(0, 180);
     if (!id || !/^[\w\-.:]+$/.test(id)) throw fail(400, '影片 ID 不正确');
-    const poster = typeof body?.poster === 'string' && body.poster.startsWith('/api/image?t=') && body.poster.length < 14000 ? body.poster : '';
     const metadata = detailCache.get(`${source.id}:${id}`)?.data.item;
+    const posterUrl = posterOrigin(metadata?.poster) || posterOrigin(body?.poster);
     const type = short(metadata?.type || body?.type, 80);
     const category = metadata?.category || (['movie','series','anime','variety','short'].includes(body?.category) ? body.category : categoryName(type));
-    const item = { key: `${source.id}:${id}`, id, sourceId: source.id, sourceName: source.name, title: short(metadata?.title || body?.title, 160) || '未命名影片', poster, type, category, year: short(metadata?.year || body?.year, 20), updatedAt: new Date().toISOString() };
+    const item = { key: `${source.id}:${id}`, id, sourceId: source.id, sourceName: source.name, title: short(metadata?.title || body?.title, 160) || '未命名影片', posterUrl, type, category, year: short(metadata?.year || body?.year, 20), updatedAt: new Date().toISOString() };
     item.groupKey = groupKeyFor(item);
     return item;
   }
@@ -494,7 +517,7 @@ export async function createApp(options = {}) {
       const key = groupKeyFor(item);
       if (seen.has(key)) return false;
       seen.add(key); return true;
-    }).map(item => ({ ...item, groupKey: groupKeyFor(item), variants: catalog.variants(groupKeyFor(item), state.sources) }));
+    }).map(item => ({ ...publicSavedItem(item), groupKey: groupKeyFor(item), variants: catalog.variants(groupKeyFor(item), state.sources) }));
   }
   app.get('/api/history', auth, (_req, res) => res.json({ items: savedGroups(state.history) }));
   app.put('/api/history', auth, async (req, res) => {
@@ -518,7 +541,7 @@ export async function createApp(options = {}) {
   app.get('/api/favorites', auth, (_req, res) => res.json({ items: savedGroups(state.favorites) }));
   app.post('/api/favorites', auth, async (req, res) => {
     const item = savedItem(req.body); state.favorites = [item, ...state.favorites.filter(value => value.key !== item.key && !sameWork(value, item))].slice(0, 1000);
-    await store.save(); res.json({ ok: true, item });
+    await store.save(); res.json({ ok: true, item: publicSavedItem(item) });
   });
   app.delete('/api/favorites/:key', auth, async (req, res) => {
     const selected = state.favorites.find(value => value.key === req.params.key || groupKeyFor(value) === req.params.key);

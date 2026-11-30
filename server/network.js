@@ -33,6 +33,20 @@ function allowedAddress(address, allowPrivate) {
   } catch { return false; }
 }
 
+const fakeIPRange = ipaddr.parseCIDR('198.18.0.0/15');
+
+export function selectAddress(records, allowPrivate = false) {
+  const allowed = records.filter(record => allowedAddress(record.address, allowPrivate));
+  const selected = allowed.find(record => record.family === 4) || allowed[0];
+  if (selected) return selected;
+  if (records.some(({ address }) => {
+    if (!net.isIP(address)) return false;
+    const ip = ipaddr.process(address);
+    return ip.kind() === 'ipv4' && ip.match(fakeIPRange);
+  })) throw new Error('检测到代理 Fake-IP 地址（198.18.0.0/15）。请在 Clash / Mihomo 中为该片源域名设置真实 IP 解析，或关闭 TUN 的 Fake-IP 模式后重试。');
+  throw new Error('片源地址指向受保护的网络地址；局域网片源需由服务端显式开启');
+}
+
 // Resolve and pin every redirect hop independently; never trust a second DNS lookup.
 export async function safeRequest(input, options = {}) {
   let target = httpURL(input);
@@ -40,8 +54,7 @@ export async function safeRequest(input, options = {}) {
   for (let hop = 0; hop <= 5; hop += 1) {
     const hostname = target.hostname.replace(/^\[|\]$/g, '');
     const records = net.isIP(hostname) ? [{ address: hostname, family: net.isIP(hostname) }] : await dns.lookup(hostname, { all: true, verbatim: true });
-    if (!records.length || records.some(record => !allowedAddress(record.address, allowPrivate))) throw new Error('片源地址指向受保护的网络地址；局域网片源需由服务端显式开启');
-    const selected = records.find(record => record.family === 4) || records[0];
+    const selected = selectAddress(records, allowPrivate);
     const dispatcher = new Agent({ connect: {
       timeout: Math.min(timeout, 10000),
       lookup: (_name, lookupOptions, callback) => lookupOptions.all
