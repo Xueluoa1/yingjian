@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -161,6 +164,58 @@ namespace Yingjian.ServerLauncher {
     internal string[] Addresses = new string[0];
     internal int Sources;
   }
+  // The launcher owns this unnamed, non-inheritable handle until its host exits.
+  internal sealed class HostProcess : Process {
+    const int JobObjectExtendedLimitInformation = 9;
+    const uint KillOnJobClose = 0x2000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicLimits {
+      public long PerProcessTime, PerJobTime;
+      public uint LimitFlags;
+      public UIntPtr MinimumWorkingSet, MaximumWorkingSet;
+      public uint ActiveProcessLimit;
+      public UIntPtr Affinity;
+      public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ExtendedLimits {
+      public BasicLimits Basic;
+      public ulong ReadOperations, WriteOperations, OtherOperations;
+      public ulong ReadBytes, WriteBytes, OtherBytes;
+      public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+    [DllImport("kernel32.dll", EntryPoint = "CreateJobObjectW", SetLastError = true)]
+    static extern SafeFileHandle CreateJobObject(IntPtr attributes, IntPtr name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass, ref ExtendedLimits limits, uint length);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+
+    readonly SafeFileHandle job = CreateJobObject(IntPtr.Zero, IntPtr.Zero);
+    internal void StartManaged() {
+      if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+      var limits = new ExtendedLimits();
+      limits.Basic.LimitFlags = KillOnJobClose;
+      if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits, (uint)Marshal.SizeOf(limits)))
+        throw new Win32Exception(Marshal.GetLastWin32Error());
+      Start();
+      try {
+        if (!AssignProcessToJobObject(job, Handle)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        BeginOutputReadLine();
+        BeginErrorReadLine();
+      } catch {
+        try { if (!HasExited) Kill(); } catch (InvalidOperationException) { }
+        WaitForExit();
+        throw;
+      }
+    }
+    protected override void Dispose(bool disposing) {
+      if (disposing) job.Dispose();
+      base.Dispose(disposing);
+    }
+  }
+
   internal static class LauncherCore {
     static readonly string[] ProgramDirectories = { "public", "config", "server", "launcher", "deployment", "runtime", "node_modules", "scripts", "tests", "android", "ui", ".git", ".codex", ".agents" };
     internal static string NormalizeDirectory(string value) {
@@ -300,10 +355,11 @@ namespace Yingjian.ServerLauncher {
         RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
         StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
       };
-      var process = new Process { StartInfo = info, EnableRaisingEvents = true };
+      var process = new HostProcess { StartInfo = info, EnableRaisingEvents = true };
       process.OutputDataReceived += (sender, e) => { if (e.Data != null) onLine(e.Data); };
       process.ErrorDataReceived += (sender, e) => { if (e.Data != null) onLine(e.Data); };
-      process.Start(); process.BeginOutputReadLine(); process.BeginErrorReadLine();
+      try { process.StartManaged(); }
+      catch { process.Dispose(); throw; }
       return process;
     }
     internal static async Task<bool> StopHost(Process process) {
@@ -499,7 +555,12 @@ namespace Yingjian.ServerLauncher {
       };
       if (settingsWarning != null) Notice(settingsWarning);
       if (selfTest) return;
-      Closing += (s, e) => { if (!reallyClosing) { e.Cancel = true; Hide(); tray.ShowBalloonTip(2500, "映间服务端", owned != null ? "服务继续运行。点击托盘图标可打开；退出请使用“退出启动器”。" : "启动器已收至托盘。点击图标可再次打开。", Forms.ToolTipIcon.Info); } };
+      Closing += (s, e) => {
+        if (reallyClosing) return;
+        e.Cancel = true;
+        // Finish this Closing event before Exit confirms shutdown and calls Close again.
+        Dispatcher.BeginInvoke(new Action(async () => await Exit()));
+      };
       StateChanged += (s, e) => { if (WindowState == WindowState.Minimized) Hide(); };
       InitTray();
       poll.Interval = TimeSpan.FromSeconds(4);

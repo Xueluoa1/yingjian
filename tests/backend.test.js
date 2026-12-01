@@ -2,14 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createApp, listen } from '../server/index.js';
-import { safeRequest, readLimited } from '../server/network.js';
+import { safeRequest, readLimited, selectAddress } from '../server/network.js';
 
-async function fixture(t, options = {}) {
+async function fixture(t, { storedFile, ...options } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'yingjian-test-'));
+  if (storedFile) await copyFile(storedFile, join(directory, 'household.json'));
   const app = await createApp({ dataDir: directory, initialSources: [], ...options });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -239,6 +240,71 @@ test('AppleCMS and M3U play through scoped HLS proxy including keys, segments an
   assert.equal(channelPlayback.status, 200);
   await f.api(`/api/sources/${sourceId}`, { method: 'PATCH', cookie, body: { enabled: false } });
   assert.equal((await f.api(playback.data.url, { cookie: client.cookie })).status, 400);
+});
+
+test('saved and legacy posters survive eight days and restart with fresh proxy URLs', async t => {
+  const upstream = await mockSource(t);
+  const f = await fixture(t, { allowPrivateUpstream: true });
+  const cookie = await f.admin();
+  const { data: { source } } = await f.api('/api/sources', { method: 'POST', cookie,
+    body: { name: '封面源', type: 'vod', url: upstream + '/vod' } });
+  const { data: { items: [original] } } = await f.api('/api/catalog?sourceId=' + source.id, { cookie });
+  // Save history using the supplied catalog token and the favorite using server metadata.
+  await f.api('/api/history', { method: 'PUT', cookie, body: original });
+  await f.api('/api/detail?sourceId=' + source.id + '&id=42', { cookie });
+  const fresh = await f.api('/api/favorites', { method: 'POST', cookie, body: { ...original, poster: '' } });
+  assert.match(fresh.data.item.poster, /^\/api\/image\?t=/);
+  assert.equal(fresh.data.item.posterUrl, undefined);
+  const { state, save } = f.app.locals.store;
+  for (const list of [state.history, state.favorites]) {
+    assert.equal(list[0].posterUrl, upstream + '/cover.png');
+    assert.equal(list[0].poster, undefined);
+    const { posterUrl, ...old } = list[0];
+    list.push({ ...old, key: 'legacy', id: '43', title: '旧版影片', poster: original.poster });
+    list.push({ ...old, key: 'bad', id: '44', title: '无效封面', poster: original.poster + 'x' });
+  }
+  await save();
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 8 * 86400000);
+  const reopened = await fixture(t, { storedFile: join(f.directory, 'household.json'), allowPrivateUpstream: true });
+  assert.equal((await reopened.api(original.poster, { cookie })).status, 403);
+  for (const [path, field] of [['/api/favorites', 'items'], ['/api/history', 'items'], ['/api/overview', 'history']]) {
+    const rows = (await reopened.api(path, { cookie })).data[field];
+    for (const id of ['42', '43']) {
+      const item = rows.find(row => row.id === id);
+      assert.equal(item.posterUrl, undefined);
+      assert.notEqual(item.poster, original.poster);
+      const cover = await reopened.api(item.poster, { cookie });
+      assert.equal(cover.status, 200);
+      assert.equal(cover.headers.get('content-type'), 'image/png');
+    }
+    assert.equal(rows.find(row => row.id === '44').poster, '');
+  }
+  const disk = JSON.parse(await readFile(join(reopened.directory, 'household.json'), 'utf8'));
+  for (const list of [disk.history, disk.favorites]) {
+    assert.equal(list.find(row => row.id === '43').posterUrl, upstream + '/cover.png');
+    assert.ok(list.every(row => !Object.hasOwn(row, 'poster')));
+  }
+  for (const poster of [original.poster, original.poster + 'x', upstream + '/cover.png']) {
+    const response = await reopened.api('/api/favorites', { method: 'POST', cookie,
+      body: { id: '45', sourceId: source.id, title: '无有效签名', poster, posterUrl: upstream + '/cover.png' } });
+    assert.equal(response.data.item.poster, '');
+  }
+});
+
+test('dual-stack selection pins an allowed address and distinguishes proxy Fake-IP', () => {
+  const publicA = { address: '93.184.216.34', family: 4 };
+  const publicAAAA = { address: '2606:4700:4700::1111', family: 6 };
+  const nat64 = { address: '64:ff9b::1', family: 6 };
+  const loopback = { address: '127.0.0.1', family: 4 };
+  assert.equal(selectAddress([nat64, publicAAAA, publicA]), publicA);
+  assert.equal(selectAddress([loopback, nat64, publicAAAA]), publicAAAA);
+  assert.throws(() => selectAddress([nat64, loopback]), /受保护/);
+  for (const address of ['198.18.0.0', '198.19.255.255', '::ffff:198.18.1.1']) {
+    const fake = { address, family: address.includes(':') ? 6 : 4 };
+    assert.throws(() => selectAddress([fake, nat64], true), /Fake-IP/);
+    assert.equal(selectAddress([fake, publicA]), publicA);
+  }
 });
 
 test('network proxy rejects private upstream by default and reports source failures', async t => {
